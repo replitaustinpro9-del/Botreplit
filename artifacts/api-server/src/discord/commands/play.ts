@@ -1,11 +1,11 @@
-import type { ChatInputCommandInteraction } from "discord.js";
-import { GuildMember } from "discord.js";
+import { AttachmentBuilder, GuildMember, type ChatInputCommandInteraction } from "discord.js";
 import { connectMemberToVoice } from "../audio/player.js";
 import { scheduleNextTrack } from "../audio/queue.js";
+import { zipGifPath, hasMediaFile } from "../media/index.js";
 
-const getGuildMember = (interaction: ChatInputCommandInteraction): GuildMember | null => {
-  if (!interaction.member) return null;
-  return interaction.member instanceof GuildMember ? interaction.member : null;
+const getGuildMember = (i: ChatInputCommandInteraction): GuildMember | null => {
+  if (!i.member) return null;
+  return i.member instanceof GuildMember ? i.member : null;
 };
 
 export const handlePlay = async (
@@ -34,9 +34,14 @@ export const handlePlay = async (
   state.queue.push({ query, requestedBy: interaction.user.username });
   if (!state.current) scheduleNextTrack(state);
 
-  await interaction.editReply(
-    state.current
-      ? `Añadido a la cola: **${query}** (suena después de la actual).`
-      : `Preparando **${query}**...`,
-  );
+  const playMsg = state.current
+    ? `Añadido a la cola: **${query}** (suena después de la actual).`
+    : `🎵 Preparando **${query}**...`;
+
+  // Publica el GIF junto con la respuesta de reproducción.
+  const files = hasMediaFile(zipGifPath)
+    ? [new AttachmentBuilder(zipGifPath, { name: "zip-dance.gif", description: "Bob Esponja bailando" })]
+    : [];
+
+  await interaction.editReply({ content: playMsg, files });
 };

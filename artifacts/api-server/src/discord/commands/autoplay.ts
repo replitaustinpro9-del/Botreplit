@@ -1,5 +1,5 @@
 /**
- * /zipbpt — Comando principal del bot.
+ * /autoplay — Comando principal del bot.
  *
  * Flujo completo en un solo comando:
  *   1. Comprueba que el usuario esté en un canal de voz.
@@ -28,7 +28,7 @@ const getGuildMember = (interaction: ChatInputCommandInteraction): GuildMember |
   return interaction.member instanceof GuildMember ? interaction.member : null;
 };
 
-export const handleZipBpt = async (
+export const handleAutoplay = async (
   interaction: ChatInputCommandInteraction,
 ): Promise<void> => {
   const member = getGuildMember(interaction);
@@ -36,7 +36,7 @@ export const handleZipBpt = async (
 
   if (!member?.voice.channel) {
     await interaction.reply({
-      content: "Primero entra a un canal de voz y vuelve a usar `/zipbpt`.",
+      content: "Primero entra a un canal de voz y vuelve a usar `/autoplay`.",
       ephemeral: true,
     });
     return;

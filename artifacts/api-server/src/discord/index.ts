@@ -35,7 +35,7 @@ import { logger } from "../lib/logger.js";
 import { audioStates } from "./audio/store.js";
 import { killAudioProcesses } from "./audio/player.js";
 import { registerCommands } from "./commands/register.js";
-import { handleZipBpt } from "./commands/zipbpt.js";
+import { handleAutoplay } from "./commands/autoplay.js";
 import { handlePlay } from "./commands/play.js";
 import { handlePause, handleResume, handleSkip, handleStop } from "./commands/controls.js";
 import { handleJoin } from "./commands/join.js";
@@ -50,7 +50,7 @@ let lastError: string | null = null;
 /** Despacha la interacción al handler correcto. */
 const dispatch = async (interaction: ChatInputCommandInteraction): Promise<void> => {
   switch (interaction.commandName) {
-    case "zipbpt": return handleZipBpt(interaction);
+    case "autoplay": return handleAutoplay(interaction);
     case "play":   return handlePlay(interaction);
     case "pause":  return handlePause(interaction);
     case "resume": return handleResume(interaction);

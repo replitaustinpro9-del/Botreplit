@@ -2,12 +2,12 @@ import { SlashCommandBuilder } from "discord.js";
 
 /**
  * Definiciones de todos los slash commands del bot.
- * /zip es el comando principal: une al canal, publica el GIF y reproduce música.
+ * /autoplay es el comando principal: une al canal, publica el GIF y reproduce música.
  */
 export const discordCommands = [
   new SlashCommandBuilder()
-    .setName("zipbpt")
-    .setDescription("Entra a voz, publica el GIF de Bob Esponja y reproduce música")
+    .setName("autoplay")
+    .setDescription("Entra a voz, publica el GIF de Bob Esponja y reproduce música con autoplay")
     .addStringOption((opt) =>
       opt
         .setName("cancion")
