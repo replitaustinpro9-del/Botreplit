@@ -98,9 +98,28 @@ const getGuildMember = (interaction: ChatInputCommandInteraction) => {
     : null;
 };
 
-const registerCommands = async (applicationId: string) => {
+const registerCommands = async (readyClient: Client<true>) => {
   const rest = new REST({ version: "10" }).setToken(token as string);
-  await rest.put(Routes.applicationCommands(applicationId), { body: commands });
+  const guilds = [...readyClient.guilds.cache.values()];
+
+  if (guilds.length === 0) {
+    throw new Error(
+      "El bot inició sesión, pero no tiene ningún servidor disponible para registrar comandos",
+    );
+  }
+
+  await Promise.all(
+    guilds.map((guild) =>
+      rest.put(Routes.applicationGuildCommands(readyClient.user.id, guild.id), {
+        body: commands,
+      }),
+    ),
+  );
+
+  logger.info(
+    { guilds: guilds.length, commands: commands.length },
+    "Discord guild commands registered",
+  );
 };
 
 const stopAudioProcesses = (state: GuildAudioState) => {
@@ -302,7 +321,7 @@ export const startDiscordBot = async () => {
 
   client.once(Events.ClientReady, async (readyClient) => {
     try {
-      await registerCommands(readyClient.user.id);
+      await registerCommands(readyClient);
       ready = true;
       lastError = null;
       logger.info(
