@@ -108,6 +108,11 @@ const registerCommands = async (readyClient: Client<true>) => {
     );
   }
 
+  // Remove an earlier global registration so commands are not shown twice.
+  await rest.put(Routes.applicationCommands(readyClient.user.id), {
+    body: [],
+  });
+
   await Promise.all(
     guilds.map((guild) =>
       rest.put(Routes.applicationGuildCommands(readyClient.user.id, guild.id), {
@@ -167,8 +172,10 @@ const playNextTrack = async (state: GuildAudioState) => {
         "--no-playlist",
         "--no-warnings",
         "--quiet",
+        "--extractor-args",
+        "youtube:player_client=android",
         "-f",
-        "bestaudio[acodec=opus]/bestaudio/best",
+        "bestaudio/best",
         "-o",
         "-",
         source,
@@ -208,8 +215,16 @@ const playNextTrack = async (state: GuildAudioState) => {
     state.ffmpeg = ffmpeg;
     ytDlp.stdout.pipe(ffmpeg.stdin);
 
-    ytDlp.stderr.on("data", () => undefined);
-    ffmpeg.stderr.on("data", () => undefined);
+    let ytDlpError = "";
+    let ffmpegError = "";
+    ytDlp.stderr?.on("data", (chunk: Buffer) => {
+      ytDlpError += chunk.toString();
+      ytDlpError = ytDlpError.slice(-2000);
+    });
+    ffmpeg.stderr?.on("data", (chunk: Buffer) => {
+      ffmpegError += chunk.toString();
+      ffmpegError = ffmpegError.slice(-2000);
+    });
     ytDlp.on("error", (error) => {
       if (state.playbackId === playbackId) {
         logger.error({ err: error }, "yt-dlp failed");
@@ -224,8 +239,27 @@ const playNextTrack = async (state: GuildAudioState) => {
     });
     ytDlp.on("close", (code) => {
       if (code !== 0 && state.playbackId === playbackId) {
-        logger.warn({ code, query: track.query }, "yt-dlp exited with an error");
+        logger.warn(
+          {
+            code,
+            query: track.query,
+            details: ytDlpError.trim() || "Sin detalles de yt-dlp",
+          },
+          "yt-dlp exited with an error",
+        );
         state.player.stop(true);
+      }
+    });
+    ffmpeg.on("close", (code) => {
+      if (code !== 0 && state.playbackId === playbackId) {
+        logger.warn(
+          {
+            code,
+            query: track.query,
+            details: ffmpegError.trim() || "Sin detalles de FFmpeg",
+          },
+          "FFmpeg exited with an error",
+        );
       }
     });
 
