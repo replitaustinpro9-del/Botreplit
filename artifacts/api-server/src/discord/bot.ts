@@ -128,6 +128,11 @@ const registerCommands = async (readyClient: Client<true>) => {
 };
 
 const stopAudioProcesses = (state: GuildAudioState) => {
+  if (state.ytDlp?.stdout && state.ffmpeg?.stdin) {
+    state.ytDlp.stdout.unpipe(state.ffmpeg.stdin);
+  }
+  state.ffmpeg?.stdin?.destroy();
+  state.ytDlp?.stdout?.destroy();
   state.ytDlp?.kill("SIGKILL");
   state.ffmpeg?.kill("SIGKILL");
   state.ytDlp = undefined;
@@ -173,9 +178,9 @@ const playNextTrack = async (state: GuildAudioState) => {
         "--no-warnings",
         "--quiet",
         "--extractor-args",
-        "youtube:player_client=android",
+        "youtube:player_client=android_vr",
         "-f",
-        "bestaudio/best",
+        "bestaudio[acodec=opus]/bestaudio/best",
         "-o",
         "-",
         source,
@@ -213,6 +218,19 @@ const playNextTrack = async (state: GuildAudioState) => {
 
     state.ytDlp = ytDlp;
     state.ffmpeg = ffmpeg;
+    // A stopped player closes FFmpeg while yt-dlp may still have buffered
+    // bytes. Consume pipe errors so that a normal skip/stop never crashes the
+    // whole bot with an unhandled EPIPE.
+    ytDlp.stdout.on("error", (error) => {
+      if ((error as NodeJS.ErrnoException).code !== "EPIPE") {
+        logger.warn({ err: error }, "yt-dlp output stream failed");
+      }
+    });
+    ffmpeg.stdin.on("error", (error) => {
+      if ((error as NodeJS.ErrnoException).code !== "EPIPE") {
+        logger.warn({ err: error }, "FFmpeg input stream failed");
+      }
+    });
     ytDlp.stdout.pipe(ffmpeg.stdin);
 
     let ytDlpError = "";
@@ -268,6 +286,32 @@ const playNextTrack = async (state: GuildAudioState) => {
         inputType: StreamType.OggOpus,
       }),
     );
+    const started = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const settle = (value: boolean) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timeout);
+        state.player.off(AudioPlayerStatus.Playing, onPlaying);
+        state.player.off(AudioPlayerStatus.Idle, onIdle);
+        resolve(value);
+      };
+      const onPlaying = () => settle(true);
+      const onIdle = () => settle(false);
+      const timeout = setTimeout(() => settle(false), 15_000);
+
+      state.player.once(AudioPlayerStatus.Playing, onPlaying);
+      state.player.once(AudioPlayerStatus.Idle, onIdle);
+    });
+    if (!started && state.playbackId === playbackId) {
+      logger.warn({ query: track.query }, "Audio did not start within 15 seconds");
+      stopAudioProcesses(state);
+      state.player.stop(true);
+      state.current = undefined;
+      scheduleNextTrack(state);
+    }
   } catch (error) {
     logger.error({ err: error, query: track.query }, "Could not start audio track");
     state.current = undefined;

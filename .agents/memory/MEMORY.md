@@ -2,3 +2,4 @@
 - [Discord audio quality](discord-audio-quality.md) — use system libopus with FFmpeg Ogg/Opus output at Discord's voice ceiling.
 - [Discord slash commands](discord-slash-commands.md) — register commands per guild so updates appear immediately instead of waiting for global propagation.
 - [YouTube playback client](youtube-playback-client.md) — yt-dlp's default client can reject playable videos; use the tested Android client and surface extractor errors.
+- [Audio pipe shutdown](audio-pipe-shutdown.md) — stop and skip must unpipe and absorb EPIPE from yt-dlp before killing FFmpeg.
