@@ -70,6 +70,8 @@ export const connectMemberToVoice = async (
     starting: false,
     advanceScheduled: false,
     playbackId: 0,
+    autoplay: true,
+    lastPlayed: undefined,
   };
 
   connection.subscribe(player);

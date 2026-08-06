@@ -254,6 +254,46 @@ export const startAudioPipeline = (
 };
 
 /**
+ * Busca en YouTube una canción relacionada con la query dada.
+ * Devuelve el título de la 2ª coincidencia (para evitar repetir la misma pista)
+ * o la 1ª si solo hay un resultado. Devuelve null si la búsqueda falla.
+ *
+ * Se usa como semilla para el autoplay cuando la cola se vacía.
+ */
+export const searchRelated = (lastQuery: string): Promise<string | null> =>
+  new Promise((resolve) => {
+    const proc = spawn(
+      "yt-dlp",
+      [
+        "--flat-playlist",
+        "--no-warnings",
+        "--quiet",
+        "--extractor-args",
+        `youtube:player_client=${YTDLP_CLIENTS}`,
+        "--print", "title",
+        `ytsearch5:${lastQuery}`,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+
+    let output = "";
+    proc.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); });
+    proc.on("error", () => resolve(null));
+    proc.on("close", (code) => {
+      if (code !== 0 || !output.trim()) {
+        resolve(null);
+        return;
+      }
+      const titles = output.trim().split("\n").filter(Boolean);
+      // Elige la 2ª opción para no repetir la misma canción.
+      resolve(titles[1] ?? titles[0] ?? null);
+    });
+
+    // Timeout de seguridad: 12 segundos.
+    setTimeout(() => { proc.kill(); resolve(null); }, 12_000);
+  });
+
+/**
  * Detiene el pipeline activo de forma segura (sin EPIPE ni crashes).
  */
 export const stopPipeline = (

@@ -59,6 +59,8 @@ export const handleZipBpt = async (
     return;
   }
 
+  // Re-activa el autoplay en caso de que /stop lo hubiera desactivado.
+  state.autoplay = true;
   // Encola la canción.
   state.queue.push({ query: song, requestedBy: interaction.user.username });
 

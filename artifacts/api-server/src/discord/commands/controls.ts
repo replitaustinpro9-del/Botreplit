@@ -1,5 +1,8 @@
 /**
  * Controles de reproducción: pause, resume, skip, stop.
+ *
+ * /stop también desactiva el autoplay para que el bot no siga reproduciendo
+ * solo. /play y /zipbpt lo reactivian automáticamente.
  */
 
 import type { ChatInputCommandInteraction } from "discord.js";
@@ -58,9 +61,11 @@ export const handleStop = async (
   const removed = state.queue.length;
   state.queue.length = 0;
   state.current = undefined;
+  // Desactiva el autoplay: el usuario detuvo la música intencionalmente.
+  state.autoplay = false;
   killAudioProcesses(state);
   state.player.stop(true);
   await interaction.reply(
-    `⏹ Música detenida. Cola vaciada (${removed} ${removed === 1 ? "canción" : "canciones"}).`,
+    `⏹ Música detenida y autoplay desactivado. Cola vaciada (${removed} ${removed === 1 ? "canción" : "canciones"}).`,
   );
 };

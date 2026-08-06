@@ -21,6 +21,13 @@ export type GuildAudioState = {
   starting: boolean;
   /** Evita encolar dos avances consecutivos. */
   advanceScheduled: boolean;
-  /** Identifica la reproducción activa para descartar eventos de reproductions pasadas. */
+  /** Identifica la reproducción activa para descartar eventos de reproducciones pasadas. */
   playbackId: number;
+  /**
+   * Autoplay: cuando la cola se vacía, busca automáticamente una canción relacionada
+   * y la reproduce. Se activa con /play y /zipbpt, se desactiva con /stop.
+   */
+  autoplay: boolean;
+  /** Última query reproducida; usada como semilla para el autoplay. */
+  lastPlayed: string | undefined;
 };

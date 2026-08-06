@@ -29,6 +29,8 @@ export const handlePlay = async (
     return;
   }
 
+  // Re-activa el autoplay en caso de que /stop lo hubiera desactivado.
+  state.autoplay = true;
   state.queue.push({ query, requestedBy: interaction.user.username });
   if (!state.current) scheduleNextTrack(state);
 
