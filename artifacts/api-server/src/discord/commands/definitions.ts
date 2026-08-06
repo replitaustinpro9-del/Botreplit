@@ -6,7 +6,7 @@ import { SlashCommandBuilder } from "discord.js";
  */
 export const discordCommands = [
   new SlashCommandBuilder()
-    .setName("zip")
+    .setName("zipbpt")
     .setDescription("Entra a voz, publica el GIF de Bob Esponja y reproduce música")
     .addStringOption((opt) =>
       opt
