@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { getDiscordBotStatus } from "../discord/bot";
+import { getDiscordBotStatus } from "../discord/index.js";
 import healthRouter from "./health";
 
 const router: IRouter = Router();

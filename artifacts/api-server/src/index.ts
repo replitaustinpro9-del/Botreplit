@@ -1,5 +1,5 @@
 import app from "./app";
-import { startDiscordBot, stopDiscordBot } from "./discord/bot";
+import { startDiscordBot, stopDiscordBot } from "./discord/index.js";
 import { logger } from "./lib/logger";
 
 const rawPort = process.env["PORT"];

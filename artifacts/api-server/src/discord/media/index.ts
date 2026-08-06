@@ -6,15 +6,15 @@ const projectRoots = [
   path.resolve(process.cwd(), "artifacts/api-server"),
 ];
 
-const findProjectFile = (relativePath: string) => {
+const findProjectFile = (relativePath: string): string => {
   const candidate = projectRoots
     .map((root) => path.join(root, relativePath))
     .find((filePath) => existsSync(filePath));
-
   return candidate ?? path.join(projectRoots[0], relativePath);
 };
 
+/** Ruta al GIF de Bob Esponja bailando (comando /zip). */
 export const zipGifPath = findProjectFile("src/discord/media/zip-dance.gif");
-export const dancingGifPath = findProjectFile("src/assets/dancing-bot.gif");
 
-export const hasMediaFile = (filePath: string) => existsSync(filePath);
+/** Comprueba si un archivo multimedia existe en disco. */
+export const hasMediaFile = (filePath: string): boolean => existsSync(filePath);
