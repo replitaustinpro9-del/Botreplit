@@ -10,11 +10,19 @@ import {
   SlashCommandBuilder,
 } from "discord.js";
 import {
+  AudioPlayer,
+  AudioPlayerStatus,
+  createAudioPlayer,
+  createAudioResource,
   entersState,
   joinVoiceChannel,
+  NoSubscriberBehavior,
+  StreamType,
   VoiceConnection,
   VoiceConnectionStatus,
 } from "@discordjs/voice";
+import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { logger } from "../lib/logger";
@@ -29,6 +37,27 @@ const commands = [
     .setName("join")
     .setDescription("Une el bot a tu canal de voz actual"),
   new SlashCommandBuilder()
+    .setName("play")
+    .setDescription("Reproduce música de YouTube en tu canal de voz")
+    .addStringOption((option) =>
+      option
+        .setName("cancion")
+        .setDescription("URL de YouTube o texto para buscar")
+        .setRequired(true),
+    ),
+  new SlashCommandBuilder()
+    .setName("pause")
+    .setDescription("Pausa la música actual"),
+  new SlashCommandBuilder()
+    .setName("resume")
+    .setDescription("Continúa la música pausada"),
+  new SlashCommandBuilder()
+    .setName("skip")
+    .setDescription("Salta la canción actual"),
+  new SlashCommandBuilder()
+    .setName("stop")
+    .setDescription("Detiene la música y vacía la cola"),
+  new SlashCommandBuilder()
     .setName("dance")
     .setDescription("Publica el GIF del bot bailando en este canal"),
   new SlashCommandBuilder()
@@ -36,7 +65,24 @@ const commands = [
     .setDescription("Saca el bot del canal de voz"),
 ].map((command) => command.toJSON());
 
-const voiceConnections = new Map<string, VoiceConnection>();
+type Track = {
+  query: string;
+  requestedBy: string;
+};
+
+type GuildAudioState = {
+  connection: VoiceConnection;
+  player: AudioPlayer;
+  queue: Track[];
+  current: Track | undefined;
+  ytDlp: ChildProcess | undefined;
+  ffmpeg: ChildProcessWithoutNullStreams | undefined;
+  starting: boolean;
+  advanceScheduled: boolean;
+  playbackId: number;
+};
+
+const audioStates = new Map<string, GuildAudioState>();
 
 let client: Client | null = null;
 let ready = false;
@@ -55,6 +101,188 @@ const getGuildMember = (interaction: ChatInputCommandInteraction) => {
 const registerCommands = async (applicationId: string) => {
   const rest = new REST({ version: "10" }).setToken(token as string);
   await rest.put(Routes.applicationCommands(applicationId), { body: commands });
+};
+
+const stopAudioProcesses = (state: GuildAudioState) => {
+  state.ytDlp?.kill("SIGKILL");
+  state.ffmpeg?.kill("SIGKILL");
+  state.ytDlp = undefined;
+  state.ffmpeg = undefined;
+};
+
+const scheduleNextTrack = (state: GuildAudioState) => {
+  if (state.advanceScheduled) {
+    return;
+  }
+
+  state.advanceScheduled = true;
+  queueMicrotask(() => {
+    state.advanceScheduled = false;
+    void playNextTrack(state);
+  });
+};
+
+const playNextTrack = async (state: GuildAudioState) => {
+  if (state.starting || state.player.state.status !== AudioPlayerStatus.Idle) {
+    return;
+  }
+
+  const track = state.queue.shift();
+  if (!track) {
+    state.current = undefined;
+    return;
+  }
+
+  state.starting = true;
+  state.current = track;
+  state.playbackId += 1;
+  const playbackId = state.playbackId;
+
+  try {
+    const source = /^https?:\/\//i.test(track.query.trim())
+      ? track.query.trim()
+      : `ytsearch1:${track.query.trim()}`;
+    const ytDlp = spawn(
+      "yt-dlp",
+      [
+        "--no-playlist",
+        "--no-warnings",
+        "--quiet",
+        "-f",
+        "bestaudio[acodec=opus]/bestaudio/best",
+        "-o",
+        "-",
+        source,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const ffmpeg = spawn(
+      "ffmpeg",
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        "pipe:0",
+        "-c:a",
+        "libopus",
+        "-b:a",
+        "128k",
+        "-vbr",
+        "on",
+        "-compression_level",
+        "10",
+        "-application",
+        "audio",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-f",
+        "ogg",
+        "pipe:1",
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+
+    state.ytDlp = ytDlp;
+    state.ffmpeg = ffmpeg;
+    ytDlp.stdout.pipe(ffmpeg.stdin);
+
+    ytDlp.stderr.on("data", () => undefined);
+    ffmpeg.stderr.on("data", () => undefined);
+    ytDlp.on("error", (error) => {
+      if (state.playbackId === playbackId) {
+        logger.error({ err: error }, "yt-dlp failed");
+        state.player.stop(true);
+      }
+    });
+    ffmpeg.on("error", (error) => {
+      if (state.playbackId === playbackId) {
+        logger.error({ err: error }, "FFmpeg failed");
+        state.player.stop(true);
+      }
+    });
+    ytDlp.on("close", (code) => {
+      if (code !== 0 && state.playbackId === playbackId) {
+        logger.warn({ code, query: track.query }, "yt-dlp exited with an error");
+        state.player.stop(true);
+      }
+    });
+
+    state.player.play(
+      createAudioResource(ffmpeg.stdout, {
+        inputType: StreamType.OggOpus,
+      }),
+    );
+  } catch (error) {
+    logger.error({ err: error, query: track.query }, "Could not start audio track");
+    state.current = undefined;
+    scheduleNextTrack(state);
+  } finally {
+    state.starting = false;
+  }
+};
+
+const connectMemberToVoice = async (
+  member: GuildMember,
+): Promise<GuildAudioState | null> => {
+  const voiceChannel = member.voice.channel;
+  if (!voiceChannel) {
+    return null;
+  }
+
+  const existing = audioStates.get(member.guild.id);
+  if (
+    existing &&
+    existing.connection.joinConfig.channelId === voiceChannel.id
+  ) {
+    return existing;
+  }
+
+  if (existing) {
+    stopAudioProcesses(existing);
+    existing.player.stop(true);
+    existing.connection.destroy();
+  }
+
+  const connection = joinVoiceChannel({
+    channelId: voiceChannel.id,
+    guildId: voiceChannel.guild.id,
+    adapterCreator: voiceChannel.guild.voiceAdapterCreator,
+    selfDeaf: true,
+    selfMute: false,
+  });
+  const player = createAudioPlayer({
+    behaviors: {
+      noSubscriber: NoSubscriberBehavior.Play,
+    },
+  });
+  const state: GuildAudioState = {
+    connection,
+    player,
+    queue: [],
+    current: undefined,
+    ytDlp: undefined,
+    ffmpeg: undefined,
+    starting: false,
+    advanceScheduled: false,
+    playbackId: 0,
+  };
+
+  connection.subscribe(player);
+  player.on(AudioPlayerStatus.Idle, () => {
+    stopAudioProcesses(state);
+    scheduleNextTrack(state);
+  });
+  player.on("error", (error: Error) => {
+    logger.error({ err: error }, "Discord audio player error");
+    stopAudioProcesses(state);
+    scheduleNextTrack(state);
+  });
+  audioStates.set(member.guild.id, state);
+  await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
+  return state;
 };
 
 export const startDiscordBot = async () => {
@@ -105,20 +333,114 @@ export const startDiscordBot = async () => {
           return;
         }
 
-        voiceConnections.get(interaction.guild.id)?.destroy();
-        const connection = joinVoiceChannel({
-          channelId: voiceChannel.id,
-          guildId: voiceChannel.guild.id,
-          adapterCreator: voiceChannel.guild.voiceAdapterCreator,
-          selfDeaf: true,
-          selfMute: true,
-        });
-        voiceConnections.set(interaction.guild.id, connection);
-
-        await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
+        const state = await connectMemberToVoice(member);
+        if (!state) {
+          await interaction.reply({
+            content: "Primero entra a un canal de voz y vuelve a usar `/join`.",
+            ephemeral: true,
+          });
+          return;
+        }
         await interaction.reply({
-          content: `Ya estoy en **${voiceChannel.name}**. Usa \`/dance\` para publicar el GIF.`,
+          content: `Ya estoy en **${voiceChannel.name}**. Usa \`/play\` para reproducir música.`,
         });
+        return;
+      }
+
+      if (interaction.commandName === "play") {
+        const member = getGuildMember(interaction);
+        const query = interaction.options.getString("cancion", true).trim();
+        if (!member?.voice.channel) {
+          await interaction.reply({
+            content: "Primero entra a un canal de voz para que pueda unirme.",
+            ephemeral: true,
+          });
+          return;
+        }
+
+        await interaction.deferReply();
+        const state = await connectMemberToVoice(member);
+        if (!state) {
+          await interaction.editReply("No encontré tu canal de voz.");
+          return;
+        }
+
+        state.queue.push({
+          query,
+          requestedBy: interaction.user.username,
+        });
+        if (!state.current) {
+          scheduleNextTrack(state);
+        }
+        await interaction.editReply(
+          `Añadido a la cola: **${query}**. ${state.current ? "Sonará cuando termine la actual." : "Preparando el audio..."}`,
+        );
+        return;
+      }
+
+      if (interaction.commandName === "pause") {
+        const state = audioStates.get(interaction.guild.id);
+        if (!state?.current) {
+          await interaction.reply({
+            content: "No hay ninguna canción reproduciéndose.",
+            ephemeral: true,
+          });
+          return;
+        }
+        state.player.pause();
+        await interaction.reply(`Pausado: **${state.current.query}**`);
+        return;
+      }
+
+      if (interaction.commandName === "resume") {
+        const state = audioStates.get(interaction.guild.id);
+        if (!state?.current) {
+          await interaction.reply({
+            content: "No hay ninguna canción pausada.",
+            ephemeral: true,
+          });
+          return;
+        }
+        state.player.unpause();
+        await interaction.reply(`Reanudado: **${state.current.query}**`);
+        return;
+      }
+
+      if (interaction.commandName === "skip") {
+        const state = audioStates.get(interaction.guild.id);
+        if (!state?.current) {
+          await interaction.reply({
+            content: "No hay ninguna canción para saltar.",
+            ephemeral: true,
+          });
+          return;
+        }
+        const skipped = state.current.query;
+        state.current = undefined;
+        stopAudioProcesses(state);
+        state.player.stop(true);
+        scheduleNextTrack(state);
+        await interaction.reply(`Saltada: **${skipped}**`);
+        return;
+      }
+
+      if (interaction.commandName === "stop") {
+        const state = audioStates.get(interaction.guild.id);
+        if (!state) {
+          await interaction.reply({
+            content: "No hay música activa.",
+            ephemeral: true,
+          });
+          return;
+        }
+        const removed = state.queue.length;
+        state.queue.length = 0;
+        state.current = undefined;
+        stopAudioProcesses(state);
+        state.player.stop(true);
+        await interaction.reply(
+          `Música detenida y cola vaciada (${removed} ${removed === 1 ? "canción" : "canciones"} eliminadas).`,
+        );
         return;
       }
 
@@ -145,8 +467,8 @@ export const startDiscordBot = async () => {
       }
 
       if (interaction.commandName === "leave") {
-        const connection = voiceConnections.get(interaction.guild.id);
-        if (!connection) {
+        const state = audioStates.get(interaction.guild.id);
+        if (!state) {
           await interaction.reply({
             content: "No estoy conectado a un canal de voz.",
             ephemeral: true,
@@ -154,8 +476,10 @@ export const startDiscordBot = async () => {
           return;
         }
 
-        connection.destroy();
-        voiceConnections.delete(interaction.guild.id);
+        stopAudioProcesses(state);
+        state.player.stop(true);
+        state.connection.destroy();
+        audioStates.delete(interaction.guild.id);
         await interaction.reply("He salido del canal de voz.");
       }
     } catch (error) {
@@ -192,10 +516,12 @@ export const startDiscordBot = async () => {
 };
 
 export const stopDiscordBot = async () => {
-  for (const connection of voiceConnections.values()) {
-    connection.destroy();
+  for (const state of audioStates.values()) {
+    stopAudioProcesses(state);
+    state.player.stop(true);
+    state.connection.destroy();
   }
-  voiceConnections.clear();
+  audioStates.clear();
   client?.destroy();
   client = null;
   ready = false;
@@ -205,6 +531,7 @@ export const getDiscordBotStatus = () => ({
   configured: Boolean(token),
   connected: ready,
   guildCount: client?.guilds.cache.size ?? 0,
-  voiceConnectionCount: voiceConnections.size,
+  voiceConnectionCount: audioStates.size,
+  playingGuildCount: [...audioStates.values()].filter((state) => Boolean(state.current)).length,
   lastError,
 });

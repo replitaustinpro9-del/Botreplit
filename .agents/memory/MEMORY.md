@@ -1,1 +1,2 @@
 - [Discord voice bundling](discord-voice-bundling.md) — native voice dependencies must stay external to the server bundler.
+- [Discord audio quality](discord-audio-quality.md) — use system libopus with FFmpeg Ogg/Opus output at Discord's voice ceiling.
