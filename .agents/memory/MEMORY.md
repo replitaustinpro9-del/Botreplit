@@ -1,0 +1,1 @@
+- [Discord voice bundling](discord-voice-bundling.md) — native voice dependencies must stay external to the server bundler.

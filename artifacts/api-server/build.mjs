@@ -100,6 +100,14 @@ async function buildAll() {
       "puppeteer",
       "puppeteer-core",
       "electron",
+      // Discord voice includes native bindings and optional ffmpeg resolution.
+      // Keep these runtime-loaded packages outside the esbuild bundle.
+      "discord.js",
+      "@discordjs/voice",
+      "prism-media",
+      "ffmpeg-static",
+      "@snazzah/davey",
+      "@snazzah/davey-*",
     ],
     sourcemap: "linked",
     plugins: [
