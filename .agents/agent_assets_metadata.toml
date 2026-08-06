@@ -1,0 +1,9 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "d_7iKbMHMl69uWcA8d5KW"
+uri = "file://selbot-discord.zip"
+type = "unspecified"
+title = "selbot-discord.zip"
+description = "Scripts del bot con todas las carpetas: audio, commands, media y configuración."
