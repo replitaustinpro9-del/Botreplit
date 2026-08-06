@@ -20,7 +20,10 @@ import {
   VoiceConnection,
   VoiceConnectionStatus,
 } from "@discordjs/voice";
-import type { ChildProcess } from "node:child_process";
+import type {
+  ChildProcess,
+  ChildProcessWithoutNullStreams,
+} from "node:child_process";
 import { spawn } from "node:child_process";
 import { logger } from "../lib/logger";
 import { discordCommands } from "./commands";
@@ -39,6 +42,7 @@ type GuildAudioState = {
   queue: Track[];
   current: Track | undefined;
   ytDlp: ChildProcess | undefined;
+  ffmpeg: ChildProcessWithoutNullStreams | undefined;
   starting: boolean;
   advanceScheduled: boolean;
   playbackId: number;
@@ -90,9 +94,16 @@ const registerCommands = async (readyClient: Client<true>) => {
 };
 
 const stopAudioProcesses = (state: GuildAudioState) => {
+  if (state.ytDlp?.stdout && state.ffmpeg?.stdin) {
+    state.ytDlp.stdout.unpipe(state.ffmpeg.stdin);
+  }
+  state.ffmpeg?.stdin?.destroy();
   state.ytDlp?.stdout?.destroy();
   state.ytDlp?.kill("SIGKILL");
+  state.ffmpeg?.stdout?.destroy();
+  state.ffmpeg?.kill("SIGKILL");
   state.ytDlp = undefined;
+  state.ffmpeg = undefined;
 };
 
 const scheduleNextTrack = (state: GuildAudioState) => {
@@ -107,15 +118,15 @@ const scheduleNextTrack = (state: GuildAudioState) => {
   });
 };
 
-const playNextTrack = async (state: GuildAudioState) => {
+const playNextTrack = async (state: GuildAudioState): Promise<boolean> => {
   if (state.starting || state.player.state.status !== AudioPlayerStatus.Idle) {
-    return;
+    return false;
   }
 
   const track = state.queue.shift();
   if (!track) {
     state.current = undefined;
-    return;
+    return false;
   }
 
   state.starting = true;
@@ -140,14 +151,44 @@ const playNextTrack = async (state: GuildAudioState) => {
         "--retries",
         "2",
         "-f",
-        "bestaudio[acodec=opus]",
+        "bestaudio/best",
         "-o",
         "-",
         source,
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
+    const ffmpeg = spawn(
+      "ffmpeg",
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        "pipe:0",
+        "-vn",
+        "-c:a",
+        "libopus",
+        "-b:a",
+        "160k",
+        "-vbr",
+        "on",
+        "-compression_level",
+        "10",
+        "-application",
+        "audio",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-f",
+        "ogg",
+        "pipe:1",
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
     state.ytDlp = ytDlp;
+    state.ffmpeg = ffmpeg;
     // A stopped player can close the audio consumer while yt-dlp still has
     // buffered bytes. Consume pipe errors so skip/stop never crashes the bot.
     ytDlp.stdout.on("error", (error) => {
@@ -155,11 +196,27 @@ const playNextTrack = async (state: GuildAudioState) => {
         logger.warn({ err: error }, "yt-dlp output stream failed");
       }
     });
+    ffmpeg.stdin.on("error", (error) => {
+      if ((error as NodeJS.ErrnoException).code !== "EPIPE") {
+        logger.warn({ err: error }, "FFmpeg input stream failed");
+      }
+    });
+    ffmpeg.stdout.on("error", (error) => {
+      if ((error as NodeJS.ErrnoException).code !== "EPIPE") {
+        logger.warn({ err: error }, "FFmpeg output stream failed");
+      }
+    });
+    ytDlp.stdout.pipe(ffmpeg.stdin);
 
     let ytDlpError = "";
+    let ffmpegError = "";
     ytDlp.stderr?.on("data", (chunk: Buffer) => {
       ytDlpError += chunk.toString();
       ytDlpError = ytDlpError.slice(-2000);
+    });
+    ffmpeg.stderr.on("data", (chunk: Buffer) => {
+      ffmpegError += chunk.toString();
+      ffmpegError = ffmpegError.slice(-2000);
     });
     ytDlp.on("error", (error) => {
       if (state.playbackId === playbackId) {
@@ -180,9 +237,28 @@ const playNextTrack = async (state: GuildAudioState) => {
         state.player.stop(true);
       }
     });
+    ffmpeg.on("error", (error) => {
+      if (state.playbackId === playbackId) {
+        logger.error({ err: error }, "FFmpeg failed");
+        state.player.stop(true);
+      }
+    });
+    ffmpeg.on("close", (code) => {
+      if (code !== 0 && state.playbackId === playbackId) {
+        logger.warn(
+          {
+            code,
+            query: track.query,
+            details: ffmpegError.trim() || "Sin detalles de FFmpeg",
+          },
+          "FFmpeg exited with an error",
+        );
+        state.player.stop(true);
+      }
+    });
     state.player.play(
-      createAudioResource(ytDlp.stdout, {
-        inputType: StreamType.WebmOpus,
+      createAudioResource(ffmpeg.stdout, {
+        inputType: StreamType.OggOpus,
       }),
     );
     const started = await new Promise<boolean>((resolve) => {
@@ -210,11 +286,14 @@ const playNextTrack = async (state: GuildAudioState) => {
       state.player.stop(true);
       state.current = undefined;
       scheduleNextTrack(state);
+      return false;
     }
+    return started;
   } catch (error) {
     logger.error({ err: error, query: track.query }, "Could not start audio track");
     state.current = undefined;
     scheduleNextTrack(state);
+    return false;
   } finally {
     state.starting = false;
   }
@@ -260,6 +339,7 @@ const connectMemberToVoice = async (
     queue: [],
     current: undefined,
     ytDlp: undefined,
+    ffmpeg: undefined,
     starting: false,
     advanceScheduled: false,
     playbackId: 0,
@@ -441,7 +521,7 @@ export const startDiscordBot = async () => {
 
       if (interaction.commandName === "zip") {
         const member = getGuildMember(interaction);
-        const requestedSong = interaction.options.getString("cancion")?.trim();
+        const requestedSong = interaction.options.getString("cancion", true).trim();
         if (!member?.voice.channel) {
           await interaction.reply({
             content: "Primero entra a un canal de voz para que pueda unirme.",
@@ -465,19 +545,22 @@ export const startDiscordBot = async () => {
           return;
         }
 
-        if (requestedSong) {
-          state.queue.push({
-            query: requestedSong,
-            requestedBy: interaction.user.username,
-          });
-          if (!state.current) {
-            scheduleNextTrack(state);
-          }
+        state.queue.push({
+          query: requestedSong,
+          requestedBy: interaction.user.username,
+        });
+
+        let playbackMessage = "La canción quedó añadida a la cola.";
+        if (!state.current && !state.starting) {
+          const started = await playNextTrack(state);
+          playbackMessage = started
+            ? `Reproduciendo **${requestedSong}** en tu canal de voz.`
+            : `No pude iniciar **${requestedSong}**. Revisa el siguiente error de YouTube o prueba con un enlace directo.`;
         }
 
         await interaction.editReply({
           content:
-            `¡Zip activado! Estoy en tu canal de voz y aquí tienes el GIF bailando.${requestedSong ? ` Preparando **${requestedSong}** con audio Opus directo.` : ""} Discord no permite que un bot oficial comparta pantalla como una cuenta de usuario.`,
+            `¡Zip activado! Estoy en tu canal de voz y aquí tienes el GIF bailando. ${playbackMessage} Discord no permite que un bot oficial comparta pantalla como una cuenta de usuario.`,
           files: [
             new AttachmentBuilder(zipGifPath, {
               name: "zip-dance.gif",

@@ -31,8 +31,8 @@ export const discordCommands = [
     .addStringOption((option) =>
       option
         .setName("cancion")
-        .setDescription("URL de YouTube o texto para buscar (opcional)")
-        .setRequired(false),
+        .setDescription("URL de YouTube o texto para buscar")
+        .setRequired(true),
     ),
   new SlashCommandBuilder()
     .setName("leave")
