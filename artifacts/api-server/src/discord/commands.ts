@@ -27,10 +27,13 @@ export const discordCommands = [
     .setDescription("Detiene la música y vacía la cola"),
   new SlashCommandBuilder()
     .setName("zip")
-    .setDescription("Entra a voz y publica el GIF de Bob Esponja bailando"),
-  new SlashCommandBuilder()
-    .setName("dance")
-    .setDescription("Publica el GIF del bot bailando en este canal"),
+    .setDescription("Entra a voz, publica el GIF y reproduce música")
+    .addStringOption((option) =>
+      option
+        .setName("cancion")
+        .setDescription("URL de YouTube o texto para buscar (opcional)")
+        .setRequired(false),
+    ),
   new SlashCommandBuilder()
     .setName("leave")
     .setDescription("Saca el bot del canal de voz"),

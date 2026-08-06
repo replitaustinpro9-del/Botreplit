@@ -24,7 +24,7 @@ import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
 import { logger } from "../lib/logger";
 import { discordCommands } from "./commands";
-import { dancingGifPath, hasMediaFile, zipGifPath } from "./media";
+import { hasMediaFile, zipGifPath } from "./media";
 
 const token = process.env.DISCORD_BOT_TOKEN;
 
@@ -134,7 +134,11 @@ const playNextTrack = async (state: GuildAudioState) => {
         "--no-warnings",
         "--quiet",
         "--extractor-args",
-        "youtube:player_client=android_vr",
+        "youtube:player_client=android_vr,android",
+        "--extractor-retries",
+        "2",
+        "--retries",
+        "2",
         "-f",
         "bestaudio[acodec=opus]",
         "-o",
@@ -435,30 +439,9 @@ export const startDiscordBot = async () => {
         return;
       }
 
-      if (interaction.commandName === "dance") {
-        if (!hasMediaFile(dancingGifPath)) {
-          await interaction.reply({
-            content: "El GIF todavía no está disponible. Reinicia el bot para regenerarlo.",
-            ephemeral: true,
-          });
-          return;
-        }
-
-        await interaction.reply({
-          content:
-            "¡Modo baile activado! El bot puede entrar a voz y publicar este GIF, pero Discord no permite que un bot oficial comparta pantalla como una cuenta de usuario.",
-          files: [
-            new AttachmentBuilder(dancingGifPath, {
-              name: "dancing-bot.gif",
-              description: "Un pequeño robot bailando",
-            }),
-          ],
-        });
-        return;
-      }
-
       if (interaction.commandName === "zip") {
         const member = getGuildMember(interaction);
+        const requestedSong = interaction.options.getString("cancion")?.trim();
         if (!member?.voice.channel) {
           await interaction.reply({
             content: "Primero entra a un canal de voz para que pueda unirme.",
@@ -482,9 +465,19 @@ export const startDiscordBot = async () => {
           return;
         }
 
+        if (requestedSong) {
+          state.queue.push({
+            query: requestedSong,
+            requestedBy: interaction.user.username,
+          });
+          if (!state.current) {
+            scheduleNextTrack(state);
+          }
+        }
+
         await interaction.editReply({
           content:
-            "¡Zip activado! Estoy en tu canal de voz y aquí tienes el GIF bailando. Discord no permite que un bot oficial comparta pantalla como una cuenta de usuario.",
+            `¡Zip activado! Estoy en tu canal de voz y aquí tienes el GIF bailando.${requestedSong ? ` Preparando **${requestedSong}** con audio Opus directo.` : ""} Discord no permite que un bot oficial comparta pantalla como una cuenta de usuario.`,
           files: [
             new AttachmentBuilder(zipGifPath, {
               name: "zip-dance.gif",
