@@ -7,7 +7,6 @@ import {
   ChatInputCommandInteraction,
   REST,
   Routes,
-  SlashCommandBuilder,
 } from "discord.js";
 import {
   AudioPlayer,
@@ -21,49 +20,13 @@ import {
   VoiceConnection,
   VoiceConnectionStatus,
 } from "@discordjs/voice";
-import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { logger } from "../lib/logger";
+import { discordCommands } from "./commands";
+import { dancingGifPath, hasMediaFile, zipGifPath } from "./media";
 
 const token = process.env.DISCORD_BOT_TOKEN;
-const dancingGifPath = fileURLToPath(
-  new URL("../src/assets/dancing-bot.gif", import.meta.url),
-);
-
-const commands = [
-  new SlashCommandBuilder()
-    .setName("join")
-    .setDescription("Une el bot a tu canal de voz actual"),
-  new SlashCommandBuilder()
-    .setName("play")
-    .setDescription("Reproduce música de YouTube en tu canal de voz")
-    .addStringOption((option) =>
-      option
-        .setName("cancion")
-        .setDescription("URL de YouTube o texto para buscar")
-        .setRequired(true),
-    ),
-  new SlashCommandBuilder()
-    .setName("pause")
-    .setDescription("Pausa la música actual"),
-  new SlashCommandBuilder()
-    .setName("resume")
-    .setDescription("Continúa la música pausada"),
-  new SlashCommandBuilder()
-    .setName("skip")
-    .setDescription("Salta la canción actual"),
-  new SlashCommandBuilder()
-    .setName("stop")
-    .setDescription("Detiene la música y vacía la cola"),
-  new SlashCommandBuilder()
-    .setName("dance")
-    .setDescription("Publica el GIF del bot bailando en este canal"),
-  new SlashCommandBuilder()
-    .setName("leave")
-    .setDescription("Saca el bot del canal de voz"),
-].map((command) => command.toJSON());
 
 type Track = {
   query: string;
@@ -76,7 +39,6 @@ type GuildAudioState = {
   queue: Track[];
   current: Track | undefined;
   ytDlp: ChildProcess | undefined;
-  ffmpeg: ChildProcessWithoutNullStreams | undefined;
   starting: boolean;
   advanceScheduled: boolean;
   playbackId: number;
@@ -116,27 +78,21 @@ const registerCommands = async (readyClient: Client<true>) => {
   await Promise.all(
     guilds.map((guild) =>
       rest.put(Routes.applicationGuildCommands(readyClient.user.id, guild.id), {
-        body: commands,
+        body: discordCommands,
       }),
     ),
   );
 
   logger.info(
-    { guilds: guilds.length, commands: commands.length },
+    { guilds: guilds.length, commands: discordCommands.length },
     "Discord guild commands registered",
   );
 };
 
 const stopAudioProcesses = (state: GuildAudioState) => {
-  if (state.ytDlp?.stdout && state.ffmpeg?.stdin) {
-    state.ytDlp.stdout.unpipe(state.ffmpeg.stdin);
-  }
-  state.ffmpeg?.stdin?.destroy();
   state.ytDlp?.stdout?.destroy();
   state.ytDlp?.kill("SIGKILL");
-  state.ffmpeg?.kill("SIGKILL");
   state.ytDlp = undefined;
-  state.ffmpeg = undefined;
 };
 
 const scheduleNextTrack = (state: GuildAudioState) => {
@@ -180,78 +136,30 @@ const playNextTrack = async (state: GuildAudioState) => {
         "--extractor-args",
         "youtube:player_client=android_vr",
         "-f",
-        "bestaudio[acodec=opus]/bestaudio/best",
+        "bestaudio[acodec=opus]",
         "-o",
         "-",
         source,
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
-    const ffmpeg = spawn(
-      "ffmpeg",
-      [
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        "pipe:0",
-        "-c:a",
-        "libopus",
-        "-b:a",
-        "128k",
-        "-vbr",
-        "on",
-        "-compression_level",
-        "10",
-        "-application",
-        "audio",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-        "-f",
-        "ogg",
-        "pipe:1",
-      ],
-      { stdio: ["pipe", "pipe", "pipe"] },
-    );
-
     state.ytDlp = ytDlp;
-    state.ffmpeg = ffmpeg;
-    // A stopped player closes FFmpeg while yt-dlp may still have buffered
-    // bytes. Consume pipe errors so that a normal skip/stop never crashes the
-    // whole bot with an unhandled EPIPE.
+    // A stopped player can close the audio consumer while yt-dlp still has
+    // buffered bytes. Consume pipe errors so skip/stop never crashes the bot.
     ytDlp.stdout.on("error", (error) => {
       if ((error as NodeJS.ErrnoException).code !== "EPIPE") {
         logger.warn({ err: error }, "yt-dlp output stream failed");
       }
     });
-    ffmpeg.stdin.on("error", (error) => {
-      if ((error as NodeJS.ErrnoException).code !== "EPIPE") {
-        logger.warn({ err: error }, "FFmpeg input stream failed");
-      }
-    });
-    ytDlp.stdout.pipe(ffmpeg.stdin);
 
     let ytDlpError = "";
-    let ffmpegError = "";
     ytDlp.stderr?.on("data", (chunk: Buffer) => {
       ytDlpError += chunk.toString();
       ytDlpError = ytDlpError.slice(-2000);
     });
-    ffmpeg.stderr?.on("data", (chunk: Buffer) => {
-      ffmpegError += chunk.toString();
-      ffmpegError = ffmpegError.slice(-2000);
-    });
     ytDlp.on("error", (error) => {
       if (state.playbackId === playbackId) {
         logger.error({ err: error }, "yt-dlp failed");
-        state.player.stop(true);
-      }
-    });
-    ffmpeg.on("error", (error) => {
-      if (state.playbackId === playbackId) {
-        logger.error({ err: error }, "FFmpeg failed");
         state.player.stop(true);
       }
     });
@@ -268,22 +176,9 @@ const playNextTrack = async (state: GuildAudioState) => {
         state.player.stop(true);
       }
     });
-    ffmpeg.on("close", (code) => {
-      if (code !== 0 && state.playbackId === playbackId) {
-        logger.warn(
-          {
-            code,
-            query: track.query,
-            details: ffmpegError.trim() || "Sin detalles de FFmpeg",
-          },
-          "FFmpeg exited with an error",
-        );
-      }
-    });
-
     state.player.play(
-      createAudioResource(ffmpeg.stdout, {
-        inputType: StreamType.OggOpus,
+      createAudioResource(ytDlp.stdout, {
+        inputType: StreamType.WebmOpus,
       }),
     );
     const started = await new Promise<boolean>((resolve) => {
@@ -361,7 +256,6 @@ const connectMemberToVoice = async (
     queue: [],
     current: undefined,
     ytDlp: undefined,
-    ffmpeg: undefined,
     starting: false,
     advanceScheduled: false,
     playbackId: 0,
@@ -542,7 +436,7 @@ export const startDiscordBot = async () => {
       }
 
       if (interaction.commandName === "dance") {
-        if (!existsSync(dancingGifPath)) {
+        if (!hasMediaFile(dancingGifPath)) {
           await interaction.reply({
             content: "El GIF todavía no está disponible. Reinicia el bot para regenerarlo.",
             ephemeral: true,
@@ -557,6 +451,44 @@ export const startDiscordBot = async () => {
             new AttachmentBuilder(dancingGifPath, {
               name: "dancing-bot.gif",
               description: "Un pequeño robot bailando",
+            }),
+          ],
+        });
+        return;
+      }
+
+      if (interaction.commandName === "zip") {
+        const member = getGuildMember(interaction);
+        if (!member?.voice.channel) {
+          await interaction.reply({
+            content: "Primero entra a un canal de voz para que pueda unirme.",
+            ephemeral: true,
+          });
+          return;
+        }
+
+        if (!hasMediaFile(zipGifPath)) {
+          await interaction.reply({
+            content: "No encontré el GIF de `/zip` en los archivos del bot.",
+            ephemeral: true,
+          });
+          return;
+        }
+
+        await interaction.deferReply();
+        const state = await connectMemberToVoice(member);
+        if (!state) {
+          await interaction.editReply("No encontré tu canal de voz.");
+          return;
+        }
+
+        await interaction.editReply({
+          content:
+            "¡Zip activado! Estoy en tu canal de voz y aquí tienes el GIF bailando. Discord no permite que un bot oficial comparta pantalla como una cuenta de usuario.",
+          files: [
+            new AttachmentBuilder(zipGifPath, {
+              name: "zip-dance.gif",
+              description: "Bob Esponja bailando",
             }),
           ],
         });
